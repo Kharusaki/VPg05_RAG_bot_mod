@@ -1,31 +1,27 @@
 # VPg04 RAG Bot
 
-RAG-агент на Python с Telegram-ботом. Ядро — класс `RAGAgent`;
-`python bot.py` запускает бота, а `python rag_agent.py` выполняет проверку
-Pinecone и поиска без Telegram.
+RAG-бот на Python: отвечает на вопросы по базе знаний Pinecone, читает
+веб-страницы по ссылкам, запоминает факты о пользователе, показывает погоду и
+умеет искать в интернете. Работает в терминале и в Telegram.
 
-## Что умеет
+## Возможности
 
-- Подключается к Pinecone, автоматически определяет тип индекса и ищет по
-  векторной базе.
-- Сохраняет веб-страницы: находит ссылку в сообщении, скачивает HTML, извлекает
-  текст, режет на чанки с перекрытием, считает эмбеддинги и пишет в Pinecone.
-- Запоминает важные факты о пользователе простыми эвристиками («меня зовут…»,
-  «я живу в…», «запомни, что…» и т.п.).
-- Отвечает на вопросы с предварительным поиском в Pinecone и передаёт контекст
-  модели.
-- Даёт агенту инструменты `@tool`: поиск по базе, сохранение факта, чтение URL,
-  реальную погоду через Open-Meteo и поиск в интернете через DuckDuckGo и
-  Wikipedia (без API-ключей).
-- Помнит историю диалога через `InMemorySaver` и `thread_id`.
-- Поддерживает OpenAI-совместимый ProxyAPI через `base_url`.
-- Работает как Telegram-бот на `aiogram` 3.x: команды `/start`, `/help`,
-  `/status`, `/reset`, индикатор набора текста, разбивка длинных ответов и
-  обработка ошибок.
+- Поиск по Pinecone с поддержкой document- и vector-индексов.
+- Сохранение веб-страниц: извлечение текста, разбивка на чанки и запись в базу.
+- Долгая память: факты о пользователе хранятся отдельно от общей базы.
+- История диалога через `thread_id`.
+- Инструменты агента: поиск по базе, сохранение факта, чтение URL, погода,
+  интернет-поиск.
+- Погода через Open-Meteo и поиск через DuckDuckGo/Wikipedia без API-ключей.
+- Прямой веб-поиск по запросам вида «Найди в интернете…» без обращения к
+  Pinecone.
+- Telegram-бот на `aiogram` 3.x: команды, индикатор набора текста, разбивка
+  длинных ответов, обработка ошибок.
+- OpenAI-совместимый провайдер ProxyAPI.
 
 ## Стек
 
-- Python 3.11+ (проверено на Python 3.14)
+- Python 3.11+ (проверено на 3.14)
 - `langchain` 1.x, `langchain-openai` 1.x, `langgraph` 1.x
 - `pinecone` 10.x
 - `openai` 3.x
@@ -36,9 +32,9 @@ Pinecone и поиска без Telegram.
 
 ```text
 .
-├── bot.py                # Telegram-бот на aiogram
+├── bot.py                # Telegram-бот
 ├── rag_agent.py          # RAGAgent, инструменты, эвристики, CLI
-├── vector_store.py       # PineconeStore: document/vector API, поиск и запись
+├── vector_store.py       # PineconeStore: запись и поиск
 ├── config.py             # настройки из .env
 ├── tests/
 │   ├── test_bot.py
@@ -47,203 +43,188 @@ Pinecone и поиска без Telegram.
 │   └── test_routing.py
 ├── requirements.txt
 ├── .env.example
-├── .env                  # локальные секреты, в git не попадает
+├── .env                  # локальные секреты, не коммитится
 └── README.md
 ```
 
-## Быстрый старт
+## Установка
 
-1. Создайте виртуальное окружение и установите зависимости:
+Windows (PowerShell):
 
-```bash
+```powershell
 python -m venv venv
-venv\Scripts\activate
+venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-python -m pip install --upgrade -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
-На Linux/macOS:
+Linux/macOS:
 
 ```bash
 python3 -m venv venv
 source venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install --upgrade -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
-2. Скопируйте `.env.example` в `.env` и заполните ключи:
+## Настройка
+
+Скопируйте `.env.example` в `.env` и заполните ключи:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+```bash
+cp .env.example .env
+```
+
+Минимальный набор:
 
 ```env
 PINECONE_API_KEY=...
-PINECONE_INDEX=zerotest
-PINECONE_DIMENSION=1024
-PINECONE_MODE=auto
+PINECONE_INDEX=your-index
 PROXYAPI_KEY=...
-PROXYAPI_BASE_URL=https://api.proxyapi.ru/openai/v1
-CHAT_MODEL=gpt-4o-mini
-EMBEDDING_MODEL=text-embedding-3-small
-EMBEDDING_DIMENSIONS=1024
 TELEGRAM_BOT_TOKEN=...
 ```
 
-Токен бота выдаёт [@BotFather](https://t.me/BotFather) командой `/newbot`.
-Для CLI-агента токен не нужен — он требуется только для `bot.py`.
+`TELEGRAM_BOT_TOKEN` нужен только для бота. Токен выдаёт
+[@BotFather](https://t.me/BotFather) командой `/newbot`.
 
-3. Запустите тестовую проверку:
+### Переменные окружения
 
-```bash
-python rag_agent.py
+| Переменная | По умолчанию | Назначение |
+| --- | --- | --- |
+| `PINECONE_API_KEY` | — | Ключ Pinecone |
+| `PINECONE_INDEX` | `zerotest` | Имя индекса |
+| `PINECONE_MODE` | `auto` | `auto`, `document` или `vector` |
+| `PINECONE_DIMENSION` | `1024` | Размерность нового vector-индекса |
+| `PINECONE_METRIC` | `cosine` | Метрика сходства |
+| `PINECONE_NAMESPACE` | `__default__` | Основной namespace |
+| `PINECONE_CLOUD` | `aws` | Облако для создания индекса |
+| `PINECONE_REGION` | `us-east-1` | Регион для создания индекса |
+| `PROXYAPI_KEY` | — | Ключ ProxyAPI |
+| `PROXYAPI_BASE_URL` | `https://api.proxyapi.ru/openai/v1` | OpenAI-совместимый endpoint |
+| `CHAT_MODEL` | `gpt-4o-mini` | Модель ответов |
+| `EMBEDDING_MODEL` | `text-embedding-3-small` | Модель эмбеддингов для vector-индекса |
+| `EMBEDDING_DIMENSIONS` | `PINECONE_DIMENSION` | Размерность эмбеддингов OpenAI |
+| `TEMPERATURE` | `0.2` | Температура генерации |
+| `TOP_K` | `5` | Фрагментов контекста на запрос |
+| `CHUNK_SIZE` | `1200` | Размер чанка при чтении URL |
+| `CHUNK_OVERLAP` | `200` | Перекрытие чанков |
+| `MAX_URL_CHARS` | `200000` | Максимум текста с одной страницы |
+| `REQUEST_TIMEOUT` | `30` | Таймаут HTTP-запросов, секунды |
+| `USER_NAMESPACE_PREFIX` | `user-facts-` | Префикс namespace для фактов пользователя |
+| `TELEGRAM_BOT_TOKEN` | — | Токен Telegram-бота |
+
+`PROXYAPI_KEY` можно заменить на `OPENAI_API_KEY`, а `PROXYAPI_BASE_URL` — на
+`OPENAI_BASE_URL`.
+
+## Запуск
+
+### Telegram-бот
+
+Проверка токена и подключения:
+
+```powershell
+python bot.py --check
 ```
 
-Скрипт выведет режим индекса, размерность, количество записей, выполнит
-поиск по вопросу «Какие факты о музыкантах есть в базе?» и, если всё
-настроено, попробует получить ответ агента. Ответ на этом шаге не важен —
-главное, что подключение и поиск работают.
+Запуск:
 
-4. Проверьте и запустите Telegram-бота:
-
-```bash
-# Проверить токен и подключение, не запуская polling
-python bot.py --check
-
-# Запустить бота
+```powershell
 python bot.py
 ```
 
-Остановить бота можно сочетанием `Ctrl+C`.
+Остановка — `Ctrl+C`.
 
-## Использование класса
+| Команда | Действие |
+| --- | --- |
+| `/start` | Приветствие и краткая инструкция |
+| `/help` | Справка по возможностям |
+| `/status` | Индекс, режим, число записей, модель, инструменты |
+| `/reset` | Очистить историю текущего диалога |
+
+`/reset` не удаляет сохранённые факты о пользователе. У каждого чата свой
+`thread_id` (`tg-chat-<chat_id>`), факты привязаны к `from_user.id`.
+
+Бот показывает статус «печатает…», разбивает ответы длиннее 4000 символов на
+несколько сообщений и не блокирует event loop: `RAGAgent` вызывается через
+`asyncio.to_thread`. Одновременно выполняется не больше четырёх запросов.
+
+### CLI
+
+```powershell
+# Проверка подключения и тестовый поиск
+python rag_agent.py
+
+# Один вопрос
+python rag_agent.py "Что известно о Джимми Хендриксе?"
+
+# Сначала прочитать страницы, затем ответить
+python rag_agent.py --url https://example.com/article "О чём эта страница?"
+
+# Несколько ссылок
+python rag_agent.py --url https://example.com/a --url https://example.com/b "Сравни статьи"
+
+# Свой пользователь и диалог
+python rag_agent.py --user-id alice --thread-id chat-1 "Какие факты в базе?"
+
+# Интерактивный режим
+python rag_agent.py --interactive
+```
+
+В интерактивном режиме выход — `выход`, `exit`, `quit` или `q`.
+
+## Ключевые функции
 
 ```python
 from rag_agent import RAGAgent
 
 agent = RAGAgent()
 
-# 1. Проверка подключения
+# Состояние подключения и настроек
 print(agent.healthcheck())
 
-# 2. Поиск без вызова модели
+# Поиск без вызова модели
 hits = agent.search("Что известно о Джимми Хендриксе?", user_id="123", top_k=5)
 for hit in hits:
     print(hit.score, hit.source, hit.text[:200])
 
-# 3. Ответ на вопрос с предварительным поиском и памятью диалога
-answer = agent.ask(
-    "Расскажи кратко, что есть в базе о Джимми Хендриксе.",
-    user_id="123",
-    thread_id="chat-123",
-)
-print(answer)
+# Ответ с предварительным поиском и памятью диалога
+print(agent.ask("Расскажи кратко о Джимми Хендриксе.", user_id="123", thread_id="chat-123"))
 
-# 4. Сообщение как из Telegram: факты + ссылки + вопрос
+# Полная обработка сообщения: факты, ссылки, вопрос
 reply = agent.handle_message(
-    "Меня зовут Алексей, я живу в Москве. "
-    "Прочитай https://example.com/article и ответь, о чём эта страница.",
+    "Меня зовут Алексей, я живу в Москве. Прочитай https://example.com/article и ответь, о чём она.",
     user_id="123",
     thread_id="chat-123",
 )
 print(reply.text)
-print("Сохранённые факты:", reply.saved_facts)
-print("Сохранённые страницы:", [item.url for item in reply.ingested_urls])
+print(reply.saved_facts)
+print([item.url for item in reply.ingested_urls])
+
+# Очистить историю диалога
+agent.reset_memory("chat-123")
 ```
 
-`handle_message()` возвращает `AgentReply` с полями:
+| Метод | Назначение |
+| --- | --- |
+| `healthcheck()` | Проверить Pinecone и вернуть настройки |
+| `search(question, user_id, top_k)` | Найти фрагменты в базе |
+| `ask(question, user_id, thread_id)` | Ответить с контекстом и памятью |
+| `ask_with_sources(...)` | То же, но вернуть `AgentReply` с найденными фрагментами |
+| `handle_message(message, user_id, thread_id)` | Сохранить факты и URL, затем ответить |
+| `reset_memory(thread_id)` | Удалить историю диалога |
 
-- `text` — готовый ответ для Telegram;
+`handle_message()` возвращает `AgentReply`:
+
+- `text` — готовый ответ;
 - `hits` — найденные фрагменты;
-- `saved_facts` — факты, сохранённые в этом сообщении;
-- `ingested_urls` — страницы, сохранённые в этом сообщении.
+- `saved_facts` — сохранённые факты;
+- `ingested_urls` — прочитанные страницы.
 
-Объект можно передавать как строку: `str(reply)` вернёт `reply.text`.
-
-## CLI
-
-```bash
-# Тестовая проверка подключения и поиска
-python rag_agent.py
-
-# Один вопрос
-python rag_agent.py "Какие факты о музыкантах есть в базе?"
-
-# Сначала прочитать страницу, затем ответить на вопрос
-python rag_agent.py --url https://example.com/article "О чём эта страница?"
-
-# Интерактивный чат в консоли
-python rag_agent.py --interactive
-```
-
-## Как работает Pinecone
-
-Класс `PineconeStore` поддерживает два режима и определяет нужный
-автоматически по описанию индекса.
-
-### 1. Индекс с документной схемой (document schema)
-
-Именно такой индекс `zerotest` используется в примере. Pinecone сам считает
-эмбеддинги для поля `chunk_text` встроенной моделью `llama-text-embed-v2`.
-Запись идёт через `index.documents.upsert()`, поиск — через
-`index.documents.search()`:
-
-```python
-score_by=[{"type": "embed", "field": "chunk_text", "query": query}]
-```
-
-Для такого индекса **нельзя** использовать обычные `index.query()` и
-`index.upsert()` с векторами: Pinecone вернёт ошибку 400
-`This index has a document schema, so reads must go through the documents API`.
-Поэтому проект использует современный Documents API из `pinecone>=10.3`.
-
-### 2. Классический векторный индекс
-
-Если индекс создан как обычный dense-индекс, `PineconeStore` считает
-эмбеддинги через OpenAI (`text-embedding-3-small`) и вызывает
-`index.upsert()` / `index.query()` с векторами. Размерность эмбеддингов
-подстраивается под размерность индекса через параметр `dimensions`.
-
-### Про `langchain-pinecone`
-
-В некоторых окружениях пакет `langchain-pinecone` содержит только класс
-`Pinecone` и не экспортирует `PineconeVectorStore`. Если вы захотите
-использовать LangChain-обёртку, применяйте совместимый импорт:
-
-```python
-try:
-    from langchain_pinecone import PineconeVectorStore
-except ImportError:
-    from langchain_pinecone import Pinecone as PineconeVectorStore
-```
-
-Но для документного индекса `zerotest` эта обёртка не подходит: она работает
-с векторами, а не с Documents API. Поэтому основной код проекта использует
-прямой Pinecone SDK — так он одинаково работает с обоими типами индексов.
-
-### Namespace'ы
-
-- `PINECONE_NAMESPACE` — общая база: веб-страницы и знания (по умолчанию
-  `__default__`).
-- `user-facts-<user_id>` — личные факты пользователя. Отдельный namespace
-  изолирует память разных пользователей.
-
-При поиске агент объединяет результаты из общей базы и памяти пользователя,
-убирает дубли и сортирует по score.
-
-## Память и эвристики
-
-`extract_user_facts()` ищет характерные конструкции в русском и английском
-тексте:
-
-- «меня зовут…», «я живу в…», «я работаю…», «мне N лет»;
-- «я люблю…», «я предпочитаю…», «моё хобби…»;
-- «запомни, что…», «у меня есть…»;
-- `my name is…`, `I live in…`, `I love…`, `remember that…`.
-
-Найденный факт сохраняется в Pinecone с детерминированным ID. Повторное
-сообщение с тем же фактом обновляет запись, а не создаёт дубль.
-
-Если пользователь явно просит запомнить что-то, агент может вызвать
-инструмент `remember_user_fact`.
-
-## Инструменты агента
+### Инструменты агента
 
 | Инструмент | Назначение |
 | --- | --- |
@@ -251,67 +232,45 @@ except ImportError:
 | `remember_user_fact` | Сохранить факт о пользователе |
 | `read_web_page` | Прочитать URL и сохранить чанки |
 | `get_weather` | Текущая погода через Open-Meteo |
-| `search_web` | Поиск в интернете: DuckDuckGo + Wikipedia |
+| `search_web` | Поиск в интернете: DuckDuckGo и Wikipedia |
 
-### Погода: Open-Meteo
+## База знаний
 
-`get_weather(city)` выполняет два GET-запроса:
+`PineconeStore` определяет тип индекса автоматически.
 
-1. геокодирование города:
-   `https://geocoding-api.open-meteo.com/v1/search`;
-2. текущая погода по координатам:
-   `https://api.open-meteo.com/v1/forecast`.
+- **Document-индекс** — Pinecone сам считает эмбеддинги для поля `chunk_text`
+  встроенной моделью `llama-text-embed-v2`. Запись и поиск идут через
+  Documents API.
+- **Vector-индекс** — эмбеддинги считаются через OpenAI, запись и поиск идут
+  через `upsert()` и `query()`. Размерность подстраивается под индекс.
 
-API бесплатный и не требует ключа. Ответ содержит температуру, ощущаемую
-температуру, влажность, осадки, ветер и описание погоды (коды WMO
-переводятся на русский). Пример:
+Для document-индекса `PINECONE_DIMENSION` и `EMBEDDING_DIMENSIONS` не
+используются: размерность задаёт сам Pinecone.
 
-```json
-{
-  "status": "ok",
-  "city": "Москва",
-  "temperature_c": -5.5,
-  "feels_like_c": -9.8,
-  "conditions": "Небольшой снег",
-  "source": "Open-Meteo"
-}
-```
+Данные разделены по namespace:
 
-Если город не найден, API недоступен или вернул неполный JSON, инструмент
-не выбрасывает исключение наружу, а возвращает словарь со `status: "error"`
-и понятным текстом ошибки.
+- `PINECONE_NAMESPACE` — общая база со страницами и знаниями;
+- `user-facts-<user_id>` — личные факты пользователя.
 
-### Поиск в интернете
+При поиске результаты из обоих namespace объединяются, дубли удаляются,
+сортировка идёт по score.
 
-`search_web(query)` сначала обращается к DuckDuckGo Instant Answer API
-(`https://api.duckduckgo.com/`). Если результатов нет, используется
-Wikipedia Search API на русском или английском языке. Оба API работают без
-ключа. Результаты приводятся к виду:
+Факты ищутся эвристиками: «меня зовут…», «я живу в…», «я работаю…», «мне N
+лет», «я люблю…», «запомни, что…», `my name is…`, `I live in…`, `remember
+that…`. Повторное сообщение с тем же фактом обновляет запись.
 
-```json
-{
-  "status": "ok",
-  "query": "телескоп Джеймс Уэбб",
-  "providers": ["DuckDuckGo", "Wikipedia (ru)"],
-  "results": [
-    {
-      "title": "Джеймс Уэбб (телескоп)",
-      "url": "https://ru.wikipedia.org/wiki/...",
-      "snippet": "Космический телескоп ...",
-      "provider": "DuckDuckGo"
-    }
-  ]
-}
-```
+## Веб-поиск и погода
 
-Рубрики DuckDuckGo (`duckduckgo.com/c/...`), дубли URL и пустые результаты
-отфильтровываются. При сетевой ошибке или пустом ответе возвращается
-`status: "error"`, чтобы агент мог честно сообщить о проблеме.
+`get_weather(city)` делает два запроса к Open-Meteo: геокодирование города и
+текущую погоду по координатам. API бесплатный, ключ не нужен.
+
+`search_web(query)` сначала обращается к DuckDuckGo Instant Answer API, затем
+к Wikipedia Search API. Оба API работают без ключа. При ошибке инструмент
+возвращает `status: "error"` с текстом проблемы, а не выбрасывает исключение.
 
 Если пользователь явно просит «найди в интернете…», «поищи в сети…»,
-«погугли…» или `search the web…`, агент выполняет прямой GET-запрос к
-поисковому API **без предварительного поиска в Pinecone**. В логах это
-видно по строкам:
+«погугли…» или `search the web…`, агент делает прямой запрос к поисковому API
+и не ищет в Pinecone. В логах это выглядит так:
 
 ```text
 Прямой веб-поиск без Pinecone: ...
@@ -319,164 +278,33 @@ Wikipedia Search API на русском или английском языке.
 Внешний GET: https://ru.wikipedia.org/w/api.php
 ```
 
-Для Wikipedia используется отдельный User-Agent `RAGBot/1.0`, потому что
-Wikimedia отвечает `429 Too Many Requests` на браузерный User-Agent без
-контактных данных. Обычные вопросы по-прежнему ищутся в Pinecone.
-
-Оба инструмента используют таймаут из `REQUEST_TIMEOUT` и общий
-User-Agent. Для полноценного веб-поиска с большими лимитами позже можно
-подключить платный провайдер (Brave, Tavily, SerpAPI) — достаточно заменить
-реализацию `web_search()`.
-
-## Настройки
-
-| Переменная | По умолчанию | Описание |
-| --- | --- | --- |
-| `PINECONE_API_KEY` | — | Ключ Pinecone |
-| `PINECONE_INDEX` | `zerotest` | Имя индекса |
-| `PINECONE_DIMENSION` | `1024` | Размерность нового классического индекса |
-| `PINECONE_METRIC` | `cosine` | Метрика сходства |
-| `PINECONE_MODE` | `auto` | `auto`, `document` или `vector` |
-| `PINECONE_NAMESPACE` | `__default__` | Основной namespace |
-| `PINECONE_CLOUD` / `PINECONE_REGION` | `aws` / `us-east-1` | Для создания индекса |
-| `PROXYAPI_KEY` | — | Ключ ProxyAPI |
-| `PROXYAPI_BASE_URL` | `https://api.proxyapi.ru/openai/v1` | OpenAI-совместимый endpoint |
-| `CHAT_MODEL` | `gpt-4o-mini` | Модель ответов |
-| `EMBEDDING_MODEL` | `text-embedding-3-small` | Модель эмбеддингов для vector-индекса |
-| `EMBEDDING_DIMENSIONS` | `1024` | Размерность эмбеддингов OpenAI |
-| `TOP_K` | `5` | Фрагментов на запрос |
-| `CHUNK_SIZE` | `1200` | Размер чанка |
-| `CHUNK_OVERLAP` | `200` | Перекрытие чанков |
-| `MAX_URL_CHARS` | `200000` | Максимум текста со страницы |
-| `REQUEST_TIMEOUT` | `30` | Таймаут HTTP, секунды |
-| `TEMPERATURE` | `0.2` | Температура модели |
-| `USER_NAMESPACE_PREFIX` | `user-facts-` | Префикс памяти пользователя |
-| `TELEGRAM_BOT_TOKEN` | — | Токен бота от @BotFather (нужен только `bot.py`) |
-
-`PROXYAPI_KEY` также можно задать как `OPENAI_API_KEY`, а
-`PROXYAPI_BASE_URL` — как `OPENAI_BASE_URL`.
+Обычные вопросы по-прежнему идут через Pinecone.
 
 ## Тесты
 
-```bash
+```powershell
 python -m unittest discover -s tests -v
 ```
 
-Тесты проверяют эвристики, разбор ответов внешних API (погода, поиск),
-прямой веб-маршрут без Pinecone, а также разбивку длинных ответов и
-идентификаторы диалога Telegram-бота. Внешние вызовы замоканы — сеть и
-Pinecone для тестов не нужны.
+Тесты не требуют сети и Pinecone: внешние вызовы замоканы. Проверяются
+эвристики, погода, веб-поиск, прямой маршрут без Pinecone, разбивка ответов и
+идентификаторы диалога.
 
-## Возможные проблемы
+## Частые проблемы
 
-### Ошибка импорта Pinecone
+**Ошибка 400 про document schema.** Индекс использует Documents API. Проверьте,
+что установлен `pinecone>=10.3`, а `PINECONE_MODE` равен `auto` или
+`document`. Для такого индекса нельзя вызывать `index.query()` и
+`index.upsert()` с векторами.
 
-Если `PineconeVectorStore` не импортируется, используйте
-`from langchain_pinecone import Pinecone as PineconeVectorStore` (см. раздел
-выше). В этом проекте основной код не зависит от `langchain-pinecone`.
+**Несовпадение размерности.** Для vector-индекса размерность
+`EMBEDDING_DIMENSIONS` должна совпадать с размерностью индекса. Для
+document-индекса эти параметры не используются.
 
-### Ошибка 400 про document schema
+**Внешние API не отвечают.** Проверьте доступ к `api.open-meteo.com`,
+`api.duckduckgo.com` и `*.wikipedia.org`. Инструменты вернут
+`status: "error"`, агент сообщит о проблеме пользователю.
 
-Значит, индекс использует Documents API. Не вызывайте для него
-`index.query()`/`index.upsert()` с векторами. Проект делает это автоматически,
-но убедитесь, что установлен `pinecone>=10.3` и `PINECONE_MODE=auto`.
-
-### Несовпадение размерности
-
-Для document-индекса размерность эмбеддингов задаёт сам Pinecone (например,
-`1536` для `zerotest-1`), а `PINECONE_DIMENSION` и `EMBEDDING_DIMENSIONS` в
-этом режиме не используются. Для классического векторного индекса
-размерность OpenAI-эмбеддингов должна совпадать с размерностью индекса.
-
-### Внешние API не отвечают
-
-Open-Meteo и DuckDuckGo могут быть недоступны из-за сети, прокси или
-ограничений по частоте запросов. Инструменты в этом случае возвращают
-`status: "error"` с текстом проблемы — агент сообщит об этом пользователю.
-Повторите запрос позже или проверьте доступ к `api.open-meteo.com`,
-`api.duckduckgo.com` и `*.wikipedia.org`.
-
-### Проблемы после обновления пакетов
-
-Обновите зависимости и пересоздайте окружение:
-
-```bash
-python -m pip install --upgrade -r requirements.txt
-```
-
-Если ошибки остались:
-
-```bash
-deactivate
-rmdir /s /q venv
-python -m venv venv
-venv\Scripts\activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-```
-
-### Русский текст в консоли Windows
-
-CLI сам переключает stdout/stderr на UTF-8. Если запускаете код из другого
-скрипта, используйте `PYTHONUTF8=1` или `sys.stdout.reconfigure(encoding="utf-8")`.
-
-## Telegram-бот
-
-Бот построен на `aiogram` 3.x и запускается из `bot.py`. Ядро (`RAGAgent`)
-не зависит от aiogram, поэтому его можно тестировать и использовать без
-Telegram.
-
-### Запуск
-
-```bash
-# Проверить токен, бота и подключение к Pinecone
-python bot.py --check
-
-# Запустить long polling
-python bot.py
-```
-
-`--check` выводит JSON с именем бота и состоянием агента, но не запускает
-обработку сообщений. Если `TELEGRAM_BOT_TOKEN` не задан, бот завершится с
-понятной ошибкой — CLI-агенту токен не нужен.
-
-### Команды
-
-| Команда | Что делает |
-| --- | --- |
-| `/start` | Приветствие и краткая инструкция |
-| `/help` | Как работать с ботом |
-| `/status` | Индекс, режим, число записей, модель и инструменты |
-| `/reset` | Очищает историю текущего диалога |
-
-Сохранённые факты о пользователе при `/reset` не удаляются: очищается
-только история сообщений (`thread_id`).
-
-### Как бот обрабатывает сообщения
-
-- Текст передаётся в `RAGAgent.handle_message()`.
-- Ссылки в сообщении сохраняются в Pinecone, после чего агент отвечает по
-  вопросу.
-- Факты вида «меня зовут…», «я живу в…» запоминаются в отдельном namespace.
-- «Найди в интернете…» запускает прямой веб-поиск без Pinecone.
-- Каждый чат получает свой `thread_id` (`tg-chat-<chat_id>`), поэтому
-  истории диалогов не смешиваются. Факты привязаны к `from_user.id`.
-- Синхронный `RAGAgent` вызывается через `asyncio.to_thread`, чтобы не
-  блокировать event loop. Одновременно выполняется не больше четырёх
-  запросов к агенту.
-- Пока агент думает, в чате показывается статус «печатает…».
-- Ответы длиннее 4000 символов разбиваются на несколько сообщений по
-  абзацам, строкам или предложениям.
-- Ошибки логируются, а пользователь получает понятное сообщение вместо
-  падения бота.
-
-### Проверка в Telegram
-
-1. Запустите `python bot.py`.
-2. Откройте бота по имени из `--check` и отправьте `/start`.
-3. Проверьте `/help`, `/status` и `/reset`.
-4. Задайте обычный вопрос по базе знаний.
-5. Пришлите ссылку и спросите, о чём страница.
-6. Напишите «Найди в интернете …» — в логах должен быть прямой GET без
-   строки `Searching documents in namespace`.
-7. Спросите «Какая погода в Москве?».
+**История диалога пропала после перезапуска.** История хранится в памяти
+процесса (`InMemorySaver`) и не переживает перезапуск. Факты пользователя при
+этом остаются в Pinecone.
