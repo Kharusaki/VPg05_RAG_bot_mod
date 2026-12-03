@@ -65,6 +65,7 @@ class Settings:
         max_url_chars: Максимум символов, сохраняемых с одной страницы.
         request_timeout: Таймаут HTTP-запросов, секунды.
         user_namespace_prefix: Префикс namespace для фактов пользователя.
+        telegram_bot_token: Токен Telegram-бота от @BotFather.
     """
 
     pinecone_api_key: str
@@ -87,6 +88,7 @@ class Settings:
     max_url_chars: int = 200_000
     request_timeout: int = 30
     user_namespace_prefix: str = "user-facts-"
+    telegram_bot_token: str = ""
     env_path: Path = DEFAULT_ENV_PATH
 
     def validate(self) -> None:
@@ -172,6 +174,7 @@ def get_settings(env_path: str | Path | None = None) -> Settings:
         request_timeout=_get_int("REQUEST_TIMEOUT", 30),
         user_namespace_prefix=_get("USER_NAMESPACE_PREFIX", "user-facts-")
         or "user-facts-",
+        telegram_bot_token=_get("TELEGRAM_BOT_TOKEN"),
         env_path=path,
     )
     settings.validate()
