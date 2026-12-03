@@ -6,7 +6,8 @@
 2. читать веб-страницы по ссылке, разбивать их на чанки и сохранять;
 3. находить важные факты о пользователе эвристиками и запоминать их;
 4. отвечать на вопросы с предварительным поиском по Pinecone;
-5. вызывать инструменты агента (погода, курс, веб-поиск — пока заглушки).
+5. вызывать инструменты агента: реальную погоду (Open-Meteo) и поиск
+   в интернете (DuckDuckGo + Wikipedia).
 
 Запуск без аргументов выполняет тестовую проверку подключения и поиска:
 
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import html
 import json
 import logging
 import re
@@ -30,7 +32,7 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -102,71 +104,431 @@ class AgentReply:
 
 
 # ---------------------------------------------------------------------------
-# Инструменты-заглушки для будущих внешних API
+# Внешние API: погода (Open-Meteo) и поиск (DuckDuckGo + Wikipedia)
 # ---------------------------------------------------------------------------
-@tool
-def get_weather(city: str) -> dict[str, Any]:
-    """Вернуть погоду в городе (заглушка).
+WEATHER_GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
+WEATHER_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+DUCKDUCKGO_API_URL = "https://api.duckduckgo.com/"
+WIKIPEDIA_API_URL = "https://{lang}.wikipedia.org/w/api.php"
+DEFAULT_EXTERNAL_TIMEOUT = 15
 
-    Позже здесь будет реальный GET-запрос к погодному API.
+_EXTERNAL_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/124.0 Safari/537.36 RAGBot/1.0"
+    ),
+    "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+}
+
+# Коды WMO, которые возвращает Open-Meteo в поле weather_code.
+_WMO_DESCRIPTIONS: dict[int, str] = {
+    0: "Ясно",
+    1: "Преимущественно ясно",
+    2: "Переменная облачность",
+    3: "Пасмурно",
+    45: "Туман",
+    48: "Изморозь и туман",
+    51: "Слабая морось",
+    53: "Умеренная морось",
+    55: "Сильная морось",
+    56: "Слабая ледяная морось",
+    57: "Сильная ледяная морось",
+    61: "Небольшой дождь",
+    63: "Умеренный дождь",
+    65: "Сильный дождь",
+    66: "Небольшой ледяной дождь",
+    67: "Сильный ледяной дождь",
+    71: "Небольшой снег",
+    73: "Умеренный снег",
+    75: "Сильный снег",
+    77: "Снежная крупа",
+    80: "Небольшие ливни",
+    81: "Умеренные ливни",
+    82: "Сильные ливни",
+    85: "Небольшие снежные ливни",
+    86: "Сильные снежные ливни",
+    95: "Гроза",
+    96: "Гроза с небольшим градом",
+    99: "Гроза с сильным градом",
+}
+
+
+def _external_get_json(
+    url: str,
+    params: dict[str, Any],
+    timeout: int,
+) -> dict[str, Any]:
+    """Выполнить GET-запрос и вернуть JSON-объект.
+
+    Args:
+        url: Адрес API.
+        params: Query-параметры запроса.
+        timeout: Таймаут в секундах.
+
+    Returns:
+        dict[str, Any]: Разобранный JSON-объект.
+
+    Raises:
+        requests.RequestException: Если запрос завершился ошибкой.
+        ValueError: Если ответ не является JSON-объектом.
+    """
+    response = requests.get(
+        url,
+        params=params,
+        timeout=timeout,
+        headers=_EXTERNAL_HEADERS,
+    )
+    response.raise_for_status()
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise ValueError(f"{url} вернул ответ, который не удалось разобрать как JSON") from exc
+    if not isinstance(payload, dict):
+        raise ValueError(f"{url} вернул JSON неожидаемого формата")
+    return payload
+
+
+def _round_number(value: Any, digits: int = 1) -> Any:
+    """Округлить число, если значение приводится к float."""
+    if value is None:
+        return None
+    try:
+        return round(float(value), digits)
+    except (TypeError, ValueError):
+        return value
+
+
+def _weather_description(code: Any) -> str:
+    """Преобразовать код WMO в описание на русском."""
+    try:
+        return _WMO_DESCRIPTIONS.get(int(code), "Нет данных")
+    except (TypeError, ValueError):
+        return "Нет данных"
+
+
+def fetch_weather(
+    city: str,
+    timeout: int = DEFAULT_EXTERNAL_TIMEOUT,
+) -> dict[str, Any]:
+    """Получить текущую погоду в городе через Open-Meteo.
+
+    Сначала выполняется геокодирование названия города, затем запрос
+    текущей погоды по найденным координатам. Ошибки сети и некорректные
+    ответы API возвращаются как ``{"status": "error", ...}``, чтобы агент
+    мог объяснить проблему пользователю, а не падать.
 
     Args:
         city: Название города.
+        timeout: Таймаут HTTP-запросов в секундах.
 
     Returns:
-        dict[str, Any]: Демонстрационные данные о погоде.
+        dict[str, Any]: Данные о погоде или описание ошибки.
     """
-    # TODO: заменить на requests.get(...) и разбор ответа внешнего API.
+    city = " ".join((city or "").split())
+    if not city:
+        return {"status": "error", "error": "Не указан город."}
+
+    try:
+        geocode = _external_get_json(
+            WEATHER_GEOCODE_URL,
+            {
+                "name": city,
+                "count": 1,
+                "language": "ru",
+                "format": "json",
+            },
+            timeout,
+        )
+    except (requests.RequestException, ValueError) as exc:
+        return {
+            "status": "error",
+            "city": city,
+            "error": f"Не удалось получить координаты города: {exc}",
+        }
+
+    places = geocode.get("results")
+    if not isinstance(places, list) or not places:
+        return {
+            "status": "error",
+            "city": city,
+            "error": "Город не найден. Уточните название.",
+        }
+
+    place = places[0]
+    if not isinstance(place, dict):
+        return {
+            "status": "error",
+            "city": city,
+            "error": "API геокодирования вернул неожидаемый формат.",
+        }
+
+    latitude = place.get("latitude")
+    longitude = place.get("longitude")
+    if latitude is None or longitude is None:
+        return {
+            "status": "error",
+            "city": city,
+            "error": "API геокодирования не вернул координаты города.",
+        }
+
+    try:
+        forecast = _external_get_json(
+            WEATHER_FORECAST_URL,
+            {
+                "latitude": latitude,
+                "longitude": longitude,
+                "current": (
+                    "temperature_2m,apparent_temperature,"
+                    "relative_humidity_2m,precipitation,"
+                    "weather_code,wind_speed_10m"
+                ),
+                "timezone": "auto",
+                "temperature_unit": "celsius",
+                "wind_speed_unit": "kmh",
+                "precipitation_unit": "mm",
+            },
+            timeout,
+        )
+    except (requests.RequestException, ValueError) as exc:
+        return {
+            "status": "error",
+            "city": city,
+            "error": f"Не удалось получить прогноз погоды: {exc}",
+        }
+
+    current = forecast.get("current")
+    if not isinstance(current, dict) or "temperature_2m" not in current:
+        return {
+            "status": "error",
+            "city": city,
+            "error": "Погодный API не вернул текущие данные.",
+        }
+
+    weather_code = current.get("weather_code")
     return {
-        "city": city,
-        "temperature_c": 2,
-        "conditions": "Облачно, лёгкий снег",
-        "status": "stub",
-        "note": "Инструмент-заглушка. Реальный GET будет добавлен позже.",
+        "status": "ok",
+        "city": place.get("name") or city,
+        "country": place.get("country") or "",
+        "latitude": latitude,
+        "longitude": longitude,
+        "timezone": forecast.get("timezone") or place.get("timezone") or "",
+        "time": current.get("time"),
+        "temperature_c": _round_number(current.get("temperature_2m")),
+        "feels_like_c": _round_number(current.get("apparent_temperature")),
+        "humidity_percent": current.get("relative_humidity_2m"),
+        "precipitation_mm": _round_number(current.get("precipitation")),
+        "wind_speed_kmh": _round_number(current.get("wind_speed_10m")),
+        "weather_code": weather_code,
+        "conditions": _weather_description(weather_code),
+        "source": "Open-Meteo",
     }
 
 
-@tool
-def get_exchange_rate(base: str, quote: str = "RUB") -> dict[str, Any]:
-    """Вернуть курс валют (заглушка).
-
-    Позже здесь будет реальный GET-запрос к API курсов.
-
-    Args:
-        base: Базовая валюта, например USD.
-        quote: Валюта котировки, например RUB.
-
-    Returns:
-        dict[str, Any]: Демонстрационный курс.
-    """
-    # TODO: заменить на requests.get(...) и разбор ответа внешнего API.
-    return {
-        "base": base.upper(),
-        "quote": quote.upper(),
-        "rate": 0.0,
-        "status": "stub",
-        "note": "Инструмент-заглушка. Реальный GET будет добавлен позже.",
-    }
+def _strip_html(text: Any) -> str:
+    """Убрать HTML-теги и лишние пробелы из фрагмента ответа API."""
+    value = html.unescape(str(text or ""))
+    value = re.sub(r"<[^>]+>", " ", value)
+    return re.sub(r"\s+", " ", value).strip()
 
 
-@tool
-def search_web(query: str) -> dict[str, Any]:
-    """Найти информацию в интернете (заглушка).
+def _add_search_result(
+    results: list[dict[str, str]],
+    seen: set[str],
+    *,
+    title: str,
+    url: str,
+    snippet: str,
+    provider: str,
+) -> None:
+    """Добавить результат поиска, если URL корректен и ещё не встречался."""
+    url = (url or "").strip()
+    if not url.lower().startswith(("http://", "https://")):
+        return
+    key = url.rstrip("/")
+    if key in seen:
+        return
+    seen.add(key)
+    results.append(
+        {
+            "title": _strip_html(title) or provider,
+            "url": url,
+            "snippet": _strip_html(snippet),
+            "provider": provider,
+        }
+    )
 
-    Позже здесь будет реальный GET-запрос к поисковому API.
+
+def _duckduckgo_results(payload: dict[str, Any]) -> list[dict[str, str]]:
+    """Разобрать ответ DuckDuckGo Instant Answer API."""
+    results: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    heading = str(payload.get("Heading") or "")
+    abstract = str(payload.get("AbstractText") or "")
+    if abstract:
+        _add_search_result(
+            results,
+            seen,
+            title=heading or "DuckDuckGo",
+            url=str(payload.get("AbstractURL") or ""),
+            snippet=abstract,
+            provider="DuckDuckGo",
+        )
+
+    for item in payload.get("Results") or []:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("Text") or "")
+        _add_search_result(
+            results,
+            seen,
+            title=text[:80] or "DuckDuckGo",
+            url=str(item.get("FirstURL") or ""),
+            snippet=text,
+            provider="DuckDuckGo",
+        )
+
+    def walk(topics: Any) -> None:
+        if not isinstance(topics, list):
+            return
+        for topic in topics:
+            if not isinstance(topic, dict):
+                continue
+            nested = topic.get("Topics")
+            if isinstance(nested, list):
+                walk(nested)
+                continue
+            url = str(topic.get("FirstURL") or "")
+            # Ссылки вида duckduckgo.com/c/... ведут на рубрики, а не на ответ.
+            if "duckduckgo.com/c/" in url:
+                continue
+            text = str(topic.get("Text") or "")
+            _add_search_result(
+                results,
+                seen,
+                title=text[:80] or "DuckDuckGo",
+                url=url,
+                snippet=text,
+                provider="DuckDuckGo",
+            )
+
+    walk(payload.get("RelatedTopics"))
+    return results
+
+
+def _wikipedia_results(
+    payload: dict[str, Any],
+    lang: str,
+) -> list[dict[str, str]]:
+    """Разобрать ответ Wikipedia Search API."""
+    results: list[dict[str, str]] = []
+    seen: set[str] = set()
+    query = payload.get("query")
+    search = query.get("search") if isinstance(query, dict) else None
+    if not isinstance(search, list):
+        return results
+
+    for item in search:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        if not title:
+            continue
+        url = (
+            f"https://{lang}.wikipedia.org/wiki/"
+            f"{quote(title.replace(' ', '_'))}"
+        )
+        _add_search_result(
+            results,
+            seen,
+            title=title,
+            url=url,
+            snippet=str(item.get("snippet") or ""),
+            provider="Wikipedia",
+        )
+    return results
+
+
+def web_search(
+    query: str,
+    timeout: int = DEFAULT_EXTERNAL_TIMEOUT,
+) -> dict[str, Any]:
+    """Найти информацию в интернете без API-ключа.
+
+    Используется DuckDuckGo Instant Answer API, а если он не дал
+    результатов — поиск Wikipedia на русском или английском языке.
+    Сетевые ошибки и пустые ответы возвращаются как
+    ``{"status": "error", ...}``.
 
     Args:
         query: Поисковый запрос.
+        timeout: Таймаут HTTP-запросов в секундах.
 
     Returns:
-        dict[str, Any]: Демонстрационные результаты поиска.
+        dict[str, Any]: Найденные результаты или описание ошибки.
     """
-    # TODO: заменить на requests.get(...) и разбор ответа поискового API.
+    query = " ".join((query or "").split())
+    if not query:
+        return {"status": "error", "error": "Пустой поисковый запрос."}
+
+    results: list[dict[str, str]] = []
+    providers: list[str] = []
+    errors: list[str] = []
+
+    try:
+        duckduckgo = _external_get_json(
+            DUCKDUCKGO_API_URL,
+            {
+                "q": query,
+                "format": "json",
+                "no_html": 1,
+                "skip_disambig": 1,
+                "t": "rag-agent",
+            },
+            timeout,
+        )
+    except (requests.RequestException, ValueError) as exc:
+        errors.append(f"DuckDuckGo: {exc}")
+    else:
+        providers.append("DuckDuckGo")
+        results.extend(_duckduckgo_results(duckduckgo))
+
+    if not results:
+        lang = "ru" if re.search(r"[А-Яа-яЁё]", query) else "en"
+        try:
+            wikipedia = _external_get_json(
+                WIKIPEDIA_API_URL.format(lang=lang),
+                {
+                    "action": "query",
+                    "list": "search",
+                    "srsearch": query,
+                    "srlimit": 5,
+                    "format": "json",
+                    "utf8": 1,
+                },
+                timeout,
+            )
+        except (requests.RequestException, ValueError) as exc:
+            errors.append(f"Wikipedia: {exc}")
+        else:
+            providers.append(f"Wikipedia ({lang})")
+            results.extend(_wikipedia_results(wikipedia, lang))
+
+    if not results:
+        return {
+            "status": "error",
+            "query": query,
+            "error": "; ".join(errors)
+            or "Поисковые API не вернули результатов. Попробуйте переформулировать запрос.",
+            "results": [],
+        }
+
     return {
+        "status": "ok",
         "query": query,
-        "results": [],
-        "status": "stub",
-        "note": "Инструмент-заглушка. Реальный GET будет добавлен позже.",
+        "providers": providers,
+        "results": results[:5],
     }
 
 
@@ -420,9 +782,10 @@ SYSTEM_PROMPT = """Ты — умный помощник, который отве
 1. Сначала опирайся на контекст из Pinecone, который передан в сообщении.
 2. Если контекста недостаточно или нужны подробности, вызови инструмент
    search_knowledge_base с новым поисковым запросом.
-3. Если пользователь спрашивает о погоде, курсе валют или просит найти
-   что-то в интернете, вызывай соответствующие инструменты. Сейчас они
-   возвращают заглушки — честно сообщай об этом.
+3. Если пользователь спрашивает о погоде, вызови get_weather с названием
+   города. Если нужны свежие данные из интернета, вызови search_web и
+   опирайся на полученные результаты. Не придумывай данные, если API
+   вернул ошибку — честно сообщи о проблеме.
 4. Если пользователь сообщает важный факт о себе, вызови
    remember_user_fact, чтобы сохранить его в долгую память.
 5. Если нужен текст веб-страницы по ссылке, вызови read_web_page.
@@ -536,9 +899,43 @@ class RAGAgent:
                 f"{result.chunks} чанков, {result.chars} символов."
             )
 
+        @tool
+        def get_weather(city: str) -> dict[str, Any]:
+            """Узнать текущую погоду в городе через Open-Meteo.
+
+            Args:
+                city: Название города, например «Москва» или «Berlin».
+
+            Returns:
+                dict[str, Any]: Температура, ощущения, влажность, ветер и
+                описание погоды либо словарь с ошибкой.
+            """
+            return fetch_weather(
+                city,
+                timeout=agent.settings.request_timeout,
+            )
+
+        @tool
+        def search_web(query: str) -> dict[str, Any]:
+            """Найти свежую информацию в интернете.
+
+            Использует DuckDuckGo Instant Answer API и Wikipedia.
+            Подходит для новостей, фактов и ссылок на источники.
+
+            Args:
+                query: Поисковый запрос.
+
+            Returns:
+                dict[str, Any]: Список результатов с заголовком, URL и
+                фрагментом текста либо словарь с ошибкой.
+            """
+            return web_search(
+                query,
+                timeout=agent.settings.request_timeout,
+            )
+
         return [
             get_weather,
-            get_exchange_rate,
             search_web,
             search_knowledge_base,
             remember_user_fact,
