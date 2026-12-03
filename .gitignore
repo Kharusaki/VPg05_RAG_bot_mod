@@ -1,0 +1,38 @@
+# Виртуальные окружения
+venv/
+.venv/
+
+# Секреты
+.env
+*.secret
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Тесты и кэши
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# IDE / ОС
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Логи и временные файлы
+*.log
+tmp/
+temp/
+.cache/

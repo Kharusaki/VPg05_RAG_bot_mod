@@ -1,0 +1,329 @@
+# VPg04 RAG Bot
+
+RAG-агент на Python для будущего Telegram-бота. Проект не подключается к
+Telegram: снаружи доступен удобный класс `RAGAgent`, а `python rag_agent.py`
+выполняет тестовую проверку Pinecone и поиска.
+
+## Что умеет
+
+- Подключается к Pinecone, автоматически определяет тип индекса и ищет по
+  векторной базе.
+- Сохраняет веб-страницы: находит ссылку в сообщении, скачивает HTML, извлекает
+  текст, режет на чанки с перекрытием, считает эмбеддинги и пишет в Pinecone.
+- Запоминает важные факты о пользователе простыми эвристиками («меня зовут…»,
+  «я живу в…», «запомни, что…» и т.п.).
+- Отвечает на вопросы с предварительным поиском в Pinecone и передаёт контекст
+  модели.
+- Даёт агенту инструменты `@tool`: поиск по базе, сохранение факта, чтение URL,
+  а также заглушки для будущих внешних API (погода, курс валют, веб-поиск).
+- Помнит историю диалога через `InMemorySaver` и `thread_id`.
+- Поддерживает OpenAI-совместимый ProxyAPI через `base_url`.
+
+## Стек
+
+- Python 3.11+ (проверено на Python 3.14)
+- `langchain` 1.x, `langchain-openai` 1.x, `langgraph` 1.x
+- `pinecone` 10.x
+- `openai` 3.x
+- `python-dotenv`, `requests`, `beautifulsoup4`
+
+## Структура проекта
+
+```text
+.
+├── rag_agent.py          # RAGAgent, инструменты, эвристики, CLI
+├── vector_store.py       # PineconeStore: document/vector API, поиск и запись
+├── config.py             # настройки из .env
+├── tests/
+│   └── test_heuristics.py
+├── requirements.txt
+├── .env.example
+├── .env                  # локальные секреты, в git не попадает
+└── README.md
+```
+
+## Быстрый старт
+
+1. Создайте виртуальное окружение и установите зависимости:
+
+```bash
+python -m venv venv
+venv\Scripts\activate
+python -m pip install --upgrade pip
+python -m pip install --upgrade -r requirements.txt
+```
+
+На Linux/macOS:
+
+```bash
+python3 -m venv venv
+source venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install --upgrade -r requirements.txt
+```
+
+2. Скопируйте `.env.example` в `.env` и заполните ключи:
+
+```env
+PINECONE_API_KEY=...
+PINECONE_INDEX=zerotest
+PINECONE_DIMENSION=1024
+PINECONE_MODE=auto
+PROXYAPI_KEY=...
+PROXYAPI_BASE_URL=https://api.proxyapi.ru/openai/v1
+CHAT_MODEL=gpt-4o-mini
+EMBEDDING_MODEL=text-embedding-3-small
+EMBEDDING_DIMENSIONS=1024
+```
+
+3. Запустите тестовую проверку:
+
+```bash
+python rag_agent.py
+```
+
+Скрипт выведет режим индекса, размерность, количество записей, выполнит
+поиск по вопросу «Какие факты о музыкантах есть в базе?» и, если всё
+настроено, попробует получить ответ агента. Ответ на этом шаге не важен —
+главное, что подключение и поиск работают.
+
+## Использование класса
+
+```python
+from rag_agent import RAGAgent
+
+agent = RAGAgent()
+
+# 1. Проверка подключения
+print(agent.healthcheck())
+
+# 2. Поиск без вызова модели
+hits = agent.search("Что известно о Джимми Хендриксе?", user_id="123", top_k=5)
+for hit in hits:
+    print(hit.score, hit.source, hit.text[:200])
+
+# 3. Ответ на вопрос с предварительным поиском и памятью диалога
+answer = agent.ask(
+    "Расскажи кратко, что есть в базе о Джимми Хендриксе.",
+    user_id="123",
+    thread_id="chat-123",
+)
+print(answer)
+
+# 4. Сообщение как из Telegram: факты + ссылки + вопрос
+reply = agent.handle_message(
+    "Меня зовут Алексей, я живу в Москве. "
+    "Прочитай https://example.com/article и ответь, о чём эта страница.",
+    user_id="123",
+    thread_id="chat-123",
+)
+print(reply.text)
+print("Сохранённые факты:", reply.saved_facts)
+print("Сохранённые страницы:", [item.url for item in reply.ingested_urls])
+```
+
+`handle_message()` возвращает `AgentReply` с полями:
+
+- `text` — готовый ответ для Telegram;
+- `hits` — найденные фрагменты;
+- `saved_facts` — факты, сохранённые в этом сообщении;
+- `ingested_urls` — страницы, сохранённые в этом сообщении.
+
+Объект можно передавать как строку: `str(reply)` вернёт `reply.text`.
+
+## CLI
+
+```bash
+# Тестовая проверка подключения и поиска
+python rag_agent.py
+
+# Один вопрос
+python rag_agent.py "Какие факты о музыкантах есть в базе?"
+
+# Сначала прочитать страницу, затем ответить на вопрос
+python rag_agent.py --url https://example.com/article "О чём эта страница?"
+
+# Интерактивный чат в консоли
+python rag_agent.py --interactive
+```
+
+## Как работает Pinecone
+
+Класс `PineconeStore` поддерживает два режима и определяет нужный
+автоматически по описанию индекса.
+
+### 1. Индекс с документной схемой (document schema)
+
+Именно такой индекс `zerotest` используется в примере. Pinecone сам считает
+эмбеддинги для поля `chunk_text` встроенной моделью `llama-text-embed-v2`.
+Запись идёт через `index.documents.upsert()`, поиск — через
+`index.documents.search()`:
+
+```python
+score_by=[{"type": "embed", "field": "chunk_text", "query": query}]
+```
+
+Для такого индекса **нельзя** использовать обычные `index.query()` и
+`index.upsert()` с векторами: Pinecone вернёт ошибку 400
+`This index has a document schema, so reads must go through the documents API`.
+Поэтому проект использует современный Documents API из `pinecone>=10.3`.
+
+### 2. Классический векторный индекс
+
+Если индекс создан как обычный dense-индекс, `PineconeStore` считает
+эмбеддинги через OpenAI (`text-embedding-3-small`) и вызывает
+`index.upsert()` / `index.query()` с векторами. Размерность эмбеддингов
+подстраивается под размерность индекса через параметр `dimensions`.
+
+### Про `langchain-pinecone`
+
+В некоторых окружениях пакет `langchain-pinecone` содержит только класс
+`Pinecone` и не экспортирует `PineconeVectorStore`. Если вы захотите
+использовать LangChain-обёртку, применяйте совместимый импорт:
+
+```python
+try:
+    from langchain_pinecone import PineconeVectorStore
+except ImportError:
+    from langchain_pinecone import Pinecone as PineconeVectorStore
+```
+
+Но для документного индекса `zerotest` эта обёртка не подходит: она работает
+с векторами, а не с Documents API. Поэтому основной код проекта использует
+прямой Pinecone SDK — так он одинаково работает с обоими типами индексов.
+
+### Namespace'ы
+
+- `PINECONE_NAMESPACE` — общая база: веб-страницы и знания (по умолчанию
+  `__default__`).
+- `user-facts-<user_id>` — личные факты пользователя. Отдельный namespace
+  изолирует память разных пользователей.
+
+При поиске агент объединяет результаты из общей базы и памяти пользователя,
+убирает дубли и сортирует по score.
+
+## Память и эвристики
+
+`extract_user_facts()` ищет характерные конструкции в русском и английском
+тексте:
+
+- «меня зовут…», «я живу в…», «я работаю…», «мне N лет»;
+- «я люблю…», «я предпочитаю…», «моё хобби…»;
+- «запомни, что…», «у меня есть…»;
+- `my name is…`, `I live in…`, `I love…`, `remember that…`.
+
+Найденный факт сохраняется в Pinecone с детерминированным ID. Повторное
+сообщение с тем же фактом обновляет запись, а не создаёт дубль.
+
+Если пользователь явно просит запомнить что-то, агент может вызвать
+инструмент `remember_user_fact`.
+
+## Инструменты агента
+
+| Инструмент | Назначение |
+| --- | --- |
+| `search_knowledge_base` | Дополнительный поиск по Pinecone |
+| `remember_user_fact` | Сохранить факт о пользователе |
+| `read_web_page` | Прочитать URL и сохранить чанки |
+| `get_weather` | Заглушка погодного API |
+| `get_exchange_rate` | Заглушка API курсов |
+| `search_web` | Заглушка поискового API |
+
+Заглушки возвращают словарь со `status: "stub"`. В коде отмечены `TODO`:
+позже вместо них нужно добавить реальные `requests.get(...)`.
+
+## Настройки
+
+| Переменная | По умолчанию | Описание |
+| --- | --- | --- |
+| `PINECONE_API_KEY` | — | Ключ Pinecone |
+| `PINECONE_INDEX` | `zerotest` | Имя индекса |
+| `PINECONE_DIMENSION` | `1024` | Размерность нового классического индекса |
+| `PINECONE_METRIC` | `cosine` | Метрика сходства |
+| `PINECONE_MODE` | `auto` | `auto`, `document` или `vector` |
+| `PINECONE_NAMESPACE` | `__default__` | Основной namespace |
+| `PINECONE_CLOUD` / `PINECONE_REGION` | `aws` / `us-east-1` | Для создания индекса |
+| `PROXYAPI_KEY` | — | Ключ ProxyAPI |
+| `PROXYAPI_BASE_URL` | `https://api.proxyapi.ru/openai/v1` | OpenAI-совместимый endpoint |
+| `CHAT_MODEL` | `gpt-4o-mini` | Модель ответов |
+| `EMBEDDING_MODEL` | `text-embedding-3-small` | Модель эмбеддингов для vector-индекса |
+| `EMBEDDING_DIMENSIONS` | `1024` | Размерность эмбеддингов OpenAI |
+| `TOP_K` | `5` | Фрагментов на запрос |
+| `CHUNK_SIZE` | `1200` | Размер чанка |
+| `CHUNK_OVERLAP` | `200` | Перекрытие чанков |
+| `MAX_URL_CHARS` | `200000` | Максимум текста со страницы |
+| `REQUEST_TIMEOUT` | `30` | Таймаут HTTP, секунды |
+| `TEMPERATURE` | `0.2` | Температура модели |
+| `USER_NAMESPACE_PREFIX` | `user-facts-` | Префикс памяти пользователя |
+
+`PROXYAPI_KEY` также можно задать как `OPENAI_API_KEY`, а
+`PROXYAPI_BASE_URL` — как `OPENAI_BASE_URL`.
+
+## Тесты
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+Тесты проверяют только эвристики и не обращаются к сети/Pinecone.
+
+## Возможные проблемы
+
+### Ошибка импорта Pinecone
+
+Если `PineconeVectorStore` не импортируется, используйте
+`from langchain_pinecone import Pinecone as PineconeVectorStore` (см. раздел
+выше). В этом проекте основной код не зависит от `langchain-pinecone`.
+
+### Ошибка 400 про document schema
+
+Значит, индекс использует Documents API. Не вызывайте для него
+`index.query()`/`index.upsert()` с векторами. Проект делает это автоматически,
+но убедитесь, что установлен `pinecone>=10.3` и `PINECONE_MODE=auto`.
+
+### Несовпадение размерности
+
+Размерность эмбеддингов должна совпадать с размерностью индекса. Для
+`zerotest` это `1024`. В `.env` установлены `PINECONE_DIMENSION=1024` и
+`EMBEDDING_DIMENSIONS=1024`.
+
+### Проблемы после обновления пакетов
+
+Обновите зависимости и пересоздайте окружение:
+
+```bash
+python -m pip install --upgrade -r requirements.txt
+```
+
+Если ошибки остались:
+
+```bash
+deactivate
+rmdir /s /q venv
+python -m venv venv
+venv\Scripts\activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
+
+### Русский текст в консоли Windows
+
+CLI сам переключает stdout/stderr на UTF-8. Если запускаете код из другого
+скрипта, используйте `PYTHONUTF8=1` или `sys.stdout.reconfigure(encoding="utf-8")`.
+
+## Подготовка к Telegram
+
+Telegram-обвязку можно добавить отдельным файлом. Логика бота уже готова:
+
+```python
+reply = agent.handle_message(
+    message=text,
+    user_id=str(update.effective_user.id),
+    thread_id=f"tg-{chat_id}",
+)
+await message.answer(reply.text)
+```
+
+`handle_message()` сам сохранит факты, прочитает ссылки и ответит на вопрос.
+`RAGAgent` не зависит от aiogram, поэтому его легко протестировать без
+Telegram.

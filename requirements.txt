@@ -1,0 +1,8 @@
+langchain>=1.5,<2.0
+langchain-openai>=1.8,<2.0
+langgraph>=1.2,<2.0
+pinecone>=10.3,<11.0
+openai>=3.62,<4.0
+python-dotenv>=1.2,<2.0
+requests>=2.34,<3.0
+beautifulsoup4>=4.15,<5.0
