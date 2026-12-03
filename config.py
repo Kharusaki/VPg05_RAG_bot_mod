@@ -65,6 +65,8 @@ class Settings:
         max_url_chars: Максимум символов, сохраняемых с одной страницы.
         request_timeout: Таймаут HTTP-запросов, секунды.
         user_namespace_prefix: Префикс namespace для фактов пользователя.
+        similarity_threshold: Порог косинусного сходства для фильтрации
+            смысловых дубликатов в PineconeManager.
         telegram_bot_token: Токен Telegram-бота от @BotFather.
     """
 
@@ -88,6 +90,7 @@ class Settings:
     max_url_chars: int = 200_000
     request_timeout: int = 30
     user_namespace_prefix: str = "user-facts-"
+    similarity_threshold: float = 0.5
     telegram_bot_token: str = ""
     env_path: Path = DEFAULT_ENV_PATH
 
@@ -124,6 +127,8 @@ class Settings:
             raise ValueError("CHUNK_OVERLAP должен быть меньше CHUNK_SIZE")
         if not self.proxyapi_base_url.startswith(("http://", "https://")):
             raise ValueError("PROXYAPI_BASE_URL должен начинаться с http:// или https://")
+        if not 0 <= self.similarity_threshold <= 1:
+            raise ValueError("SIMILARITY_THRESHOLD должен быть в диапазоне от 0 до 1")
 
 
 def get_settings(env_path: str | Path | None = None) -> Settings:
@@ -152,7 +157,11 @@ def get_settings(env_path: str | Path | None = None) -> Settings:
 
     settings = Settings(
         pinecone_api_key=_get("PINECONE_API_KEY"),
-        pinecone_index=_get("PINECONE_INDEX", "zerotest") or "zerotest",
+        pinecone_index=(
+            _get("PINECONE_INDEX_NAME")
+            or _get("PINECONE_INDEX", "zerotest")
+            or "zerotest"
+        ),
         pinecone_cloud=_get("PINECONE_CLOUD", "aws") or "aws",
         pinecone_region=_get("PINECONE_REGION", "us-east-1") or "us-east-1",
         pinecone_dimension=dimension,
@@ -174,6 +183,9 @@ def get_settings(env_path: str | Path | None = None) -> Settings:
         request_timeout=_get_int("REQUEST_TIMEOUT", 30),
         user_namespace_prefix=_get("USER_NAMESPACE_PREFIX", "user-facts-")
         or "user-facts-",
+        similarity_threshold=_get_float(
+            "SIMILARITY_THRESHOLD", 0.5
+        ),
         telegram_bot_token=_get("TELEGRAM_BOT_TOKEN"),
         env_path=path,
     )
