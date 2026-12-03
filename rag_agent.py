@@ -57,10 +57,13 @@ class RAGContext:
     Attributes:
         user_id: Идентификатор пользователя (для Telegram — chat/user id).
         thread_id: Идентификатор диалога для памяти LangGraph.
+        skip_knowledge_base: Не искать в Pinecone, если ответ строится на
+            прямом запросе к внешнему API.
     """
 
     user_id: str
     thread_id: str
+    skip_knowledge_base: bool = False
 
 
 @dataclass(slots=True)
@@ -121,6 +124,14 @@ _EXTERNAL_HEADERS = {
     "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
 }
 
+# Wikimedia блокирует запросы с браузерным User-Agent без контакта (HTTP 429).
+# Для Wikipedia используем отдельный честный User-Agent.
+_WIKIPEDIA_HEADERS = {
+    "User-Agent": "RAGBot/1.0 (educational RAG project)",
+    "Accept": "application/json",
+    "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+}
+
 # Коды WMO, которые возвращает Open-Meteo в поле weather_code.
 _WMO_DESCRIPTIONS: dict[int, str] = {
     0: "Ясно",
@@ -158,6 +169,7 @@ def _external_get_json(
     url: str,
     params: dict[str, Any],
     timeout: int,
+    headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Выполнить GET-запрос и вернуть JSON-объект.
 
@@ -165,6 +177,7 @@ def _external_get_json(
         url: Адрес API.
         params: Query-параметры запроса.
         timeout: Таймаут в секундах.
+        headers: HTTP-заголовки. По умолчанию — общий браузерный User-Agent.
 
     Returns:
         dict[str, Any]: Разобранный JSON-объект.
@@ -173,11 +186,12 @@ def _external_get_json(
         requests.RequestException: Если запрос завершился ошибкой.
         ValueError: Если ответ не является JSON-объектом.
     """
+    logger.info("Внешний GET: %s", url)
     response = requests.get(
         url,
         params=params,
         timeout=timeout,
-        headers=_EXTERNAL_HEADERS,
+        headers=headers or _EXTERNAL_HEADERS,
     )
     response.raise_for_status()
     try:
@@ -228,6 +242,8 @@ def fetch_weather(
     city = " ".join((city or "").split())
     if not city:
         return {"status": "error", "error": "Не указан город."}
+
+    logger.info("Запрос погоды для города: %s", city)
 
     try:
         geocode = _external_get_json(
@@ -472,6 +488,8 @@ def web_search(
     if not query:
         return {"status": "error", "error": "Пустой поисковый запрос."}
 
+    logger.info("Веб-поиск: %s", query)
+
     results: list[dict[str, str]] = []
     providers: list[str] = []
     errors: list[str] = []
@@ -508,6 +526,7 @@ def web_search(
                     "utf8": 1,
                 },
                 timeout,
+                headers=_WIKIPEDIA_HEADERS,
             )
         except (requests.RequestException, ValueError) as exc:
             errors.append(f"Wikipedia: {exc}")
@@ -516,6 +535,7 @@ def web_search(
             results.extend(_wikipedia_results(wikipedia, lang))
 
     if not results:
+        logger.warning("Веб-поиск не дал результатов: %s", "; ".join(errors))
         return {
             "status": "error",
             "query": query,
@@ -524,6 +544,11 @@ def web_search(
             "results": [],
         }
 
+    logger.info(
+        "Веб-поиск: %s результатов, провайдеры: %s",
+        len(results),
+        ", ".join(providers),
+    )
     return {
         "status": "ok",
         "query": query,
@@ -566,6 +591,93 @@ def remove_urls(text: str) -> str:
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     return cleaned.strip(" \t\n-—:;,.")
+
+
+_WEB_SEARCH_REQUEST_RE = re.compile(
+    r"(?:"
+    r"\b(?:найди|поищи|посмотри|узнай|проверь|погугли|загугли|search|google|look\s+up)\b"
+    r"[^.!?\n]{0,60}?"
+    r"(?:\bв\s+интернете\b|\bв\s+сети\b|\bонлайн\b|\bonline\b|\bweb\b|\binternet\b)"
+    r"|"
+    r"\b(?:поиск|search)\s+(?:в\s+интернете|в\s+сети|web|internet)\b"
+    r"|"
+    r"\b(?:погугли|загугли)\b"
+    r"|"
+    r"\bчто\s+(?:пишут|говорят)\s+в\s+интернете\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_WEB_ACTION_PREFIX_RE = re.compile(
+    r"^\s*(?:(?:пожалуйста|please)[,\s]+)?"
+    r"(?:найди|поищи|посмотри|узнай|проверь|погугли|загугли|search|google|look\s+up)\b"
+    r"(?:\s*,?\s*(?:пожалуйста|please)\b)?[\s,:-]*",
+    re.IGNORECASE,
+)
+
+_WEB_MARKER_PREFIX_RE = re.compile(
+    r"^\s*(?:мне\s+)?"
+    r"(?:on\s+the\s+internet|on\s+the\s+web|the\s+web|"
+    r"в\s+интернете|в\s+сети|онлайн|web|internet)\b[\s,:-]*",
+    re.IGNORECASE,
+)
+
+_ABOUT_PREFIX_RE = re.compile(r"^\s*(?:о|об|про|for|about)\s+", re.IGNORECASE)
+
+
+def is_web_search_request(text: str) -> bool:
+    """Понять, просит ли пользователь явно искать в интернете.
+
+    Args:
+        text: Сообщение пользователя.
+
+    Returns:
+        bool: ``True`` для запросов вроде «найди в интернете…»,
+        «поищи в сети…», «search the web…», «погугли…».
+    """
+    return bool(_WEB_SEARCH_REQUEST_RE.search(text or ""))
+
+
+def web_query_from_request(text: str) -> str:
+    """Убрать из запроса слова «найди в интернете», оставив суть.
+
+    Args:
+        text: Исходное сообщение пользователя.
+
+    Returns:
+        str: Очищенный поисковый запрос.
+    """
+    cleaned = _WEB_ACTION_PREFIX_RE.sub("", text or "")
+    cleaned = _WEB_MARKER_PREFIX_RE.sub("", cleaned)
+    cleaned = _ABOUT_PREFIX_RE.sub("", cleaned)
+    cleaned = cleaned.strip(" \t\n,.:;-—")
+    return cleaned or (text or "").strip()
+
+
+def format_web_search_context(result: dict[str, Any]) -> str:
+    """Преобразовать ответ ``web_search`` в текст для модели.
+
+    Args:
+        result: Результат ``web_search``.
+
+    Returns:
+        str: Готовый блок контекста с URL источников.
+    """
+    if result.get("status") != "ok":
+        return (
+            "Прямой поиск в интернете не удался: "
+            f"{result.get('error') or 'неизвестная ошибка'}."
+        )
+
+    query = result.get("query") or ""
+    lines = [f"Результаты прямого поиска в интернете по запросу «{query}»:"]
+    for index, item in enumerate(result.get("results") or [], 1):
+        lines.append(
+            f"{index}. {item.get('title', '')}\n"
+            f"URL: {item.get('url', '')}\n"
+            f"{item.get('snippet', '')}".strip()
+        )
+    return "\n\n".join(lines)
 
 
 _FACT_PATTERNS: list[tuple[re.Pattern[str], str]] = [
@@ -779,9 +891,11 @@ def _sha_id(prefix: str, *parts: str) -> str:
 # ---------------------------------------------------------------------------
 SYSTEM_PROMPT = """Ты — умный помощник, который отвечает на вопросы по базе знаний.
 Твои правила:
-1. Сначала опирайся на контекст из Pinecone, который передан в сообщении.
+1. Сначала опирайся на контекст, переданный в сообщении: это могут быть
+   фрагменты Pinecone или результаты прямого запроса к интернету.
 2. Если контекста недостаточно или нужны подробности, вызови инструмент
-   search_knowledge_base с новым поисковым запросом.
+   search_knowledge_base с новым поисковым запросом. Если в контексте уже
+   есть результаты прямого поиска в интернете, не вызывай search_web снова.
 3. Если пользователь спрашивает о погоде, вызови get_weather с названием
    города. Если нужны свежие данные из интернета, вызови search_web и
    опирайся на полученные результаты. Не придумывай данные, если API
@@ -855,6 +969,11 @@ class RAGAgent:
             Returns:
                 str: Найденные фрагменты с источниками.
             """
+            if runtime.context.skip_knowledge_base:
+                return (
+                    "Поиск по Pinecone отключён: для этого запроса уже "
+                    "выполнен прямой запрос к интернету."
+                )
             hits = agent.search(query, user_id=runtime.context.user_id, top_k=5)
             if not hits:
                 return "В базе знаний ничего не найдено."
@@ -1133,6 +1252,24 @@ class RAGAgent:
             top_k=top_k,
         ).text
 
+    def _direct_web_context(self, question: str) -> str | None:
+        """Выполнить прямой веб-поиск, если пользователь явно его просит.
+
+        Args:
+            question: Вопрос пользователя.
+
+        Returns:
+            str | None: Контекст с результатами API или ``None``, если
+            запрос не требует прямого веб-поиска.
+        """
+        if not is_web_search_request(question):
+            return None
+
+        query = web_query_from_request(question)
+        logger.info("Прямой веб-поиск без Pinecone: %s", query)
+        result = web_search(query, timeout=self.settings.request_timeout)
+        return format_web_search_context(result)
+
     def ask_with_sources(
         self,
         question: str,
@@ -1141,6 +1278,9 @@ class RAGAgent:
         top_k: int | None = None,
     ) -> AgentReply:
         """Ответить на вопрос и вернуть найденные источники.
+
+        Если пользователь прямо просит «найти в интернете», сначала
+        выполняется GET-запрос к поисковому API, а Pinecone не используется.
 
         Args:
             question: Вопрос пользователя.
@@ -1158,21 +1298,41 @@ class RAGAgent:
         if not question:
             raise ValueError("Вопрос не должен быть пустым")
 
-        hits = self.search(question, user_id=user_id, top_k=top_k)
-        context = (
-            "\n\n".join(hit.as_context(i) for i, hit in enumerate(hits, 1))
-            if hits
-            else "В базе знаний пока нет релевантных фрагментов."
-        )
-        prompt = (
-            f"Вопрос пользователя: {question}\n\n"
-            f"Контекст из Pinecone:\n{context}"
-        )
+        direct_context = self._direct_web_context(question)
+        skip_knowledge_base = direct_context is not None
+
+        if skip_knowledge_base:
+            hits: list[SearchHit] = []
+            context = direct_context or ""
+            prompt = (
+                f"Вопрос пользователя: {question}\n\n"
+                "Пользователь явно попросил поиск в интернете. Ниже — "
+                "результаты прямого API-запроса (Pinecone не использовался):\n"
+                f"{context}\n\n"
+                "Ответь по этим результатам и укажи URL источников. "
+                "Не вызывай search_web повторно."
+            )
+        else:
+            hits = self.search(question, user_id=user_id, top_k=top_k)
+            context = (
+                "\n\n".join(hit.as_context(i) for i, hit in enumerate(hits, 1))
+                if hits
+                else "В базе знаний пока нет релевантных фрагментов."
+            )
+            prompt = (
+                f"Вопрос пользователя: {question}\n\n"
+                f"Контекст из Pinecone:\n{context}"
+            )
+
         thread_id = thread_id or f"user-{user_id}"
         result = self._agent.invoke(
             {"messages": [{"role": "user", "content": prompt}]},
             config={"configurable": {"thread_id": thread_id}},
-            context=RAGContext(user_id=str(user_id), thread_id=thread_id),
+            context=RAGContext(
+                user_id=str(user_id),
+                thread_id=thread_id,
+                skip_knowledge_base=skip_knowledge_base,
+            ),
         )
         return AgentReply(text=_extract_answer_text(result), hits=hits)
 

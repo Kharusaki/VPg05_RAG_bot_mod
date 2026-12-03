@@ -207,6 +207,11 @@ class WebSearchTest(unittest.TestCase):
         self.assertNotIn("<span", result["results"][0]["snippet"])
         self.assertEqual(get_mock.call_count, 2)
 
+        wiki_call = get_mock.call_args_list[1]
+        wiki_agent = wiki_call.kwargs["headers"]["User-Agent"]
+        self.assertIn("RAGBot", wiki_agent)
+        self.assertNotIn("Chrome", wiki_agent)
+
     @patch("rag_agent.requests.get")
     def test_web_search_returns_error_when_both_apis_empty(self, get_mock: Any) -> None:
         get_mock.side_effect = [

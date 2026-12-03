@@ -14,7 +14,9 @@ from rag_agent import (
     chunk_text,
     extract_urls,
     extract_user_facts,
+    is_web_search_request,
     remove_urls,
+    web_query_from_request,
 )
 from vector_store import safe_namespace
 
@@ -91,6 +93,44 @@ class NamespaceTest(unittest.TestCase):
 
     def test_empty_user_id(self) -> None:
         self.assertEqual(safe_namespace("", prefix="user-facts-"), "user-facts-anonymous")
+
+
+class WebSearchIntentTest(unittest.TestCase):
+    def test_detects_explicit_web_search(self) -> None:
+        for text in (
+            "Найди в интернете график новогодних каникул в январе 2027",
+            "Поищи, пожалуйста, в сети последние новости",
+            "Погугли курс биткоина",
+            "Search the web for Python tutorials",
+            "Что пишут в интернете о новом iPhone?",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(is_web_search_request(text))
+
+    def test_does_not_trigger_on_knowledge_base_questions(self) -> None:
+        for text in (
+            "Что известно о Джимми Хендриксе?",
+            "Найди в базе знаний факты о музыкантах",
+            "Какая погода в Москве?",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(is_web_search_request(text))
+
+    def test_cleans_search_query(self) -> None:
+        self.assertEqual(
+            web_query_from_request(
+                "Найди в интернете график новогодних каникул в январе 2027"
+            ),
+            "график новогодних каникул в январе 2027",
+        )
+        self.assertEqual(
+            web_query_from_request("Search the web for Python tutorials"),
+            "Python tutorials",
+        )
+        self.assertEqual(
+            web_query_from_request("Поищи, пожалуйста, в сети новости"),
+            "новости",
+        )
 
 
 class ContentTest(unittest.TestCase):
