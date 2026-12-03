@@ -36,3 +36,6 @@ Desktop.ini
 tmp/
 temp/
 .cache/
+
+# Отчёты и документы
+*.docx
